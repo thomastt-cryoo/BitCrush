@@ -3,9 +3,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const https = require('node:https');
+const {createHash} = require('node:crypto');
 const {pipeline} = require('node:stream/promises');
 const {spawn, execFile} = require('node:child_process');
 const {Worker} = require('node:worker_threads');
+
+// SHA-256 of the extracted executable published by OSXExperts for FFmpeg 9.1.
+const appleSiliconFFmpeg = {
+  url: 'https://www.osxexperts.net/ffmpeg91arm.zip',
+  sha256: 'f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f'
+};
 
 function extractBinary(archive,candidate,binaryName,timeout=120000) {
   return new Promise((resolve,reject)=>{
@@ -21,7 +28,7 @@ function extractBinary(archive,candidate,binaryName,timeout=120000) {
 
 function downloadURL(platform = process.platform, arch = process.arch) {
   if (platform === 'win32' && arch === 'x64') return 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip';
-  if (platform === 'darwin' && arch === 'arm64') return 'https://www.osxexperts.net/ffmpeg9arm.zip';
+  if (platform === 'darwin' && arch === 'arm64') return appleSiliconFFmpeg.url;
   if (platform === 'darwin' && arch === 'x64') return 'https://www.osxexperts.net/ffmpeg80intel.zip';
   throw new Error(`No native FFmpeg download for ${platform}/${arch}`);
 }
@@ -42,7 +49,12 @@ async function download(url, destination, progress, redirects = 0, signal) {
     if (!response.headers.location) throw new Error('Download redirect has no destination');
     return download(new URL(response.headers.location, url).href, destination, progress, redirects + 1, signal);
   }
-  if (response.statusCode !== 200) { response.resume(); throw new Error(`FFmpeg download failed: HTTP ${response.statusCode}`); }
+  if (response.statusCode !== 200) {
+    response.resume();
+    const error = new Error(`FFmpeg download failed: HTTP ${response.statusCode}`);
+    error.retryable = response.statusCode >= 500 || [408, 429].includes(response.statusCode);
+    throw error;
+  }
   const total = Number(response.headers['content-length']) || 0;
   let bytes = 0, lastProgress=0;
   let inactivity;
@@ -108,15 +120,16 @@ function register({app, ipcMain}) {
     if (installing) return {success:false,error:'An FFmpeg installation is already running.'};
     installing = true;
     const progress = update => { if (!event.sender.isDestroyed()) event.sender.send('ffmpeg:download-progress',update); };
-    const stage = fs.mkdtempSync(path.join(os.tmpdir(),'bitcrush-ffmpeg-'));
-    const archive = path.join(stage,'download.zip');
     const candidate = path.join(directory(),`.install-${Date.now()}`);
+    let stage;
     try {
+      stage = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'bitcrush-ffmpeg-'));
+      const archive = path.join(stage, 'download.zip');
       const url = downloadURL();
       progress({phase:'downloading',percent:0,message:'Connecting…'});
       for (let attempt=0; ; attempt++) {
         try { await download(url,archive,progress,0,AbortSignal.timeout(180000)); break; }
-        catch (error) { if(attempt>=1) throw error; progress({phase:'downloading',percent:0,message:'Connection interrupted. Retrying…'}); }
+        catch (error) { if(attempt>=1 || error.retryable===false) throw error; progress({phase:'downloading',percent:0,message:'Connection interrupted. Retrying…'}); }
       }
       progress({phase:'extracting',percent:87,message:'Extracting…'});
       const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
@@ -126,6 +139,13 @@ function register({app, ipcMain}) {
         try{await file.read(header,0,8,0);}finally{await file.close();}
         const cpu = process.arch === 'arm64' ? 0x0100000c : 0x01000007;
         if (header.readUInt32LE(0) !== 0xfeedfacf || header.readUInt32LE(4) !== cpu) throw new Error('Downloaded FFmpeg has the wrong Mac architecture');
+        if (process.arch === 'arm64') {
+          const hash = createHash('sha256');
+          for await (const chunk of fs.createReadStream(candidate)) hash.update(chunk);
+          if (hash.digest('hex') !== appleSiliconFFmpeg.sha256) {
+            throw new Error('The Apple Silicon FFmpeg download did not match the publisher checksum. The existing installation was kept.');
+          }
+        }
         await runFile('/usr/bin/codesign',['--force','--sign','-',candidate]);
       }
       progress({phase:'verifying',percent:97,message:'Verifying…'});
@@ -141,7 +161,10 @@ function register({app, ipcMain}) {
         : error.message || String(error);
       progress({phase:'error',percent:0,message}); return {success:false,error:message};
     } finally {
-      try{await fs.promises.rm(candidate,{force:true});await fs.promises.rm(stage,{recursive:true,force:true});}finally{installing=false;}
+      try{
+        await fs.promises.rm(candidate,{force:true});
+        if(stage)await fs.promises.rm(stage,{recursive:true,force:true});
+      }finally{installing=false;}
     }
   });
   ipcMain.handle('ffmpeg:uninstall', () => {
