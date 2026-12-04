@@ -65,7 +65,7 @@ with zipfile.ZipFile(package) as inner:
     for name in checked_files:
         require(normalize(inner.read(app_root + name)) == normalize((root / 'electron' / name).read_bytes()), 'Stale runtime/view: ' + name)
     renderer = inner.read(app_root + 'renderer/assets/index-Cc7ZI13O.js').decode()
-    for marker in ['importNativeVideo(file,options,onProgress', 'importBundledVideo(file,options,onProgress', 'releaseImportedVideo(te.current)', 'setBitcrushImportError', 'at=Math.min(dt,zt,fn.WORKER_POOL_SIZE)', 'videoFrameTask(sp(Qe)', 'processedFrameUrl:N?te:null', 'v="+faststart"', 'StudioViews.AnimationEditor', 'StudioViews.ModeConfirmation', 'StudioViews.AnimationSetup', 'StudioViews.MediaViewport', 'zoomSettings:bcMediaSettings']:
+    for marker in ['importNativeVideo(file,options,onProgress', 'importBundledVideo(file,options,onProgress', 'releaseImportedVideo(te.current)', 'Ae.play().catch(error=>', 'setBitcrushImportError', 'at=Math.min(dt,zt,fn.WORKER_POOL_SIZE)', 'videoFrameTask(sp(Qe)', 'processedFrameUrl:N?te:null', 'v="+faststart"', 'StudioViews.AnimationEditor', 'StudioViews.ModeConfirmation', 'StudioViews.AnimationSetup', 'StudioViews.MediaViewport', 'zoomSettings:bcMediaSettings']:
         require(marker in renderer, 'Missing video correction: ' + marker)
     executable = f'{stem}/BitCrush.exe' if args.platform == 'Windows' else f'{stem}/BitCrush.app/Contents/MacOS/Electron'
     with inner.open(executable) as handle:

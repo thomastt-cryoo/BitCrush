@@ -71,6 +71,16 @@ try {
   await expect.poll(time).toBeGreaterThan(0);
   const next=await time();await page.getByRole('button',{name:'Previous frame',exact:true}).click();
   await expect.poll(time).toBeLessThan(next);
+  // Deliver the same rejection as an interrupted Chromium play request.
+  await video.evaluate(v=>{
+    v.play=function(){
+      delete this.play;
+      return Promise.reject(new DOMException('Playback was interrupted before it started', 'AbortError'));
+    };
+  });
+  await page.getByRole('button',{name:'Play',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Play',exact:true})).toBeVisible();
+  await expect(video).toHaveJSProperty('paused',true);
   await page.getByRole('button',{name:'Play',exact:true}).click();await expect.poll(time).toBeGreaterThan(.18);
   await page.getByRole('button',{name:'Pause',exact:true}).click();const paused=await time();
   await page.waitForTimeout(160);expect(Math.abs(await time()-paused)).toBeLessThan(.08);
@@ -85,7 +95,7 @@ try {
   await page.getByRole('button',{name:'Expand timeline',exact:true}).click();await expect(ruler).toBeVisible();
   await expect(page.getByRole('button',{name:'Add Animation',exact:true})).toHaveCSS('color','rgb(245, 245, 245)');
   await page.screenshot({path:path.join(output,'timeline-playback-dark.png')});
-  check('Transport preserves play/pause, frame stepping, mute, ruler seeking and collapse',{colors});
+  check('Transport recovers from interrupted play and preserves frame stepping, pause, mute, ruler seeking and collapse',{colors});
   const zoomBase=await video.boundingBox(),zoomTime=await time();
   const timelineBottom=await page.locator('.timeline-editor').evaluate(e=>e.getBoundingClientRect().bottom);
   const footerTop=await page.locator('.studio-canvas-footer').evaluate(e=>e.getBoundingClientRect().top);

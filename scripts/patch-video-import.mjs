@@ -44,6 +44,8 @@ export function patchVideoImport(source) {
     if(name==='Op')text=replace(text,'n.jsx(Vn,{size:18}),','');
     if(name==='Y0'){
       text=replace(text,'=>{const w=', '=>{const [bitcrushImportError,setBitcrushImportError]=f.useState(null);const w=');
+      text=replace(text,'Ae.play(),z.current=!0,L(!0),ge()&&At()',
+        'Ae.play().catch(error=>{if(y.current!==Ae||!z.current||!Ae.paused)return;z.current=!1;L(!1);$t();if(error.name!=="AbortError")console.error("Could not play video:",error)}),z.current=!0,L(!0),ge()&&At()');
       text=replace(text,'s.name!==g.current?(g.current=s.name,tt(s,','s!==g.current?(g.current=s,setBitcrushImportError(null),tt(s,');
       text=replace(text,'console.error("Import failed:",Ae),alert(`Failed to import video: ${Ae.message}`)','g.current===s&&setBitcrushImportError(Ae.message||"Video import failed")');
       text=replace(text,'.then(()=>{d?.()})','.then(video=>{if(video&&g.current===s)d?.()})');
