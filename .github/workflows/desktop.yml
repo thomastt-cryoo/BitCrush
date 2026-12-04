@@ -47,7 +47,7 @@ jobs:
             appRoot: artifacts/BitCrush-Mac-Intel-Electron/BitCrush.app/Contents/Resources/app
             packaged: artifacts/BitCrush-Mac-Intel-Electron/BitCrush.app/Contents/MacOS/Electron
           - name: Mac-Apple-Silicon
-            runner: macos-14
+            runner: macos-15
             arch: arm64
             appRoot: artifacts/BitCrush-Mac-Apple-Silicon-Electron/BitCrush.app/Contents/Resources/app
             packaged: artifacts/BitCrush-Mac-Apple-Silicon-Electron/BitCrush.app/Contents/MacOS/Electron

@@ -65,7 +65,7 @@ with zipfile.ZipFile(package) as inner:
     for name in checked_files:
         require(normalize(inner.read(app_root + name)) == normalize((root / 'electron' / name).read_bytes()), 'Stale runtime/view: ' + name)
     renderer = inner.read(app_root + 'renderer/assets/index-Cc7ZI13O.js').decode()
-    for marker in ['importNativeVideo(s,o,a', 'setBitcrushImportError', 'at=Math.min(dt,zt,fn.WORKER_POOL_SIZE)', 'videoFrameTask(sp(Qe)', 'processedFrameUrl:N?te:null', 'v="+faststart"', 'StudioViews.AnimationEditor', 'StudioViews.ModeConfirmation', 'StudioViews.AnimationSetup', 'StudioViews.MediaViewport', 'zoomSettings:bcMediaSettings']:
+    for marker in ['importNativeVideo(file,options,onProgress', 'importBundledVideo(file,options,onProgress', 'releaseImportedVideo(te.current)', 'setBitcrushImportError', 'at=Math.min(dt,zt,fn.WORKER_POOL_SIZE)', 'videoFrameTask(sp(Qe)', 'processedFrameUrl:N?te:null', 'v="+faststart"', 'StudioViews.AnimationEditor', 'StudioViews.ModeConfirmation', 'StudioViews.AnimationSetup', 'StudioViews.MediaViewport', 'zoomSettings:bcMediaSettings']:
         require(marker in renderer, 'Missing video correction: ' + marker)
     executable = f'{stem}/BitCrush.exe' if args.platform == 'Windows' else f'{stem}/BitCrush.app/Contents/MacOS/Electron'
     with inner.open(executable) as handle:
@@ -80,10 +80,12 @@ with zipfile.ZipFile(package) as inner:
         report = json.loads(inner.read(f'{stem}/{name}'))
         require(report.get('passed') is True, 'Failed included source report: ' + name)
         reports[name] = {'passed': True, 'checks': len(report.get('checks', []))}
+    require(reports['VALIDATION.json']['checks'] >= 20, 'Missing source import optimization and cancellation checks')
 for name in ['electron-smoke.json', 'electron-colors.json', 'electron-design.json', 'electron-video-source.json', 'electron-video-packaged.json']:
     report = json.loads((args.output / name).read_text())
     require(report.get('passed') is True, 'Failed final report: ' + name)
     reports[name] = {'passed': True, 'checks': len(report.get('checks', []))}
+require(reports['electron-smoke.json']['checks'] >= 20, 'Missing copied import optimization and cancellation checks')
 for mode in ['source', 'packaged']:
     name = f'media-ui/validation-{mode}.json'
     report = json.loads((args.output / name).read_text())
@@ -94,6 +96,7 @@ copied_video = json.loads((args.output / 'electron-video-packaged.json').read_te
 require(copied_video.get('packaged') is True and copied_video.get('installation') == 'reused-verified-binary', 'Copied-app check did not reuse the verified binary')
 for name in ['electron-video-source.json', 'electron-video-packaged.json']:
     native = json.loads((args.output / name).read_text())
+    require(len(native['checks']) >= 9, 'Missing native frame cleanup checks: ' + name)
     pixels = next((check['coloredPixels'] for check in native['checks'] if 'coloredPixels' in check), {})
     require(all(pixels.get(key, 0) > 1000 for key in ['preview', 'exported', 'exportedMiddle']), 'Missing presented/seeked video pixel verification: ' + name)
 verification = {'passed': True, 'platform': args.platform, 'arch': expected_arch, 'wrapperSha256': file_digest(args.wrapper), 'packageSha256': metadata['sha256'], 'bytes': metadata['bytes'], 'exactEngines': True, 'codecCount': 1, 'currentRuntimeAndViews': checked_files, 'reports': reports}
