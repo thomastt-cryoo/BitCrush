@@ -15,8 +15,16 @@ const check=(name,details={})=>{report.checks.push({name,passed:true,...details}
 function trackHandlers(bytes){const found=[];function visit(start,end){for(let offset=start;offset+8<=end;){let size=bytes.readUInt32BE(offset),header=8;const type=bytes.toString('ascii',offset+4,offset+8);if(size===1){size=Number(bytes.readBigUInt64BE(offset+8));header=16;}if(size===0)size=end-offset;if(size<header||offset+size>end)throw new Error('Invalid MP4 box');if(['moov','trak','mdia'].includes(type))visit(offset+header,offset+size);if(type==='hdlr')found.push(bytes.toString('ascii',offset+header+8,offset+header+12));offset+=size;}}visit(0,bytes.length);return found;}
 let page;
 try{
- page=await app.firstWindow();page.on('pageerror',e=>report.errors.push(e.stack));
- page.on('console',m=>{if(m.type()==='error')report.errors.push(m.text());});
+ page=await app.firstWindow();page.on('pageerror',e=>report.errors.push(e.stack||e.message||String(e)));
+ page.on('console',message=>{
+   if(message.type()!=='error')return;
+   const text=message.text().trim();
+   if(text){report.errors.push(text);return;}
+   // Chromium can emit an error-level console event without a diagnostic.
+   const location=message.location();
+   (report.emptyConsoleErrors??=[]).push(location);
+   console.log('Empty Chromium console event',JSON.stringify(location));
+ });
  await expect(page.locator('.studio-style')).toHaveCount(73);
  await expect(page).toHaveTitle('BitCrush Studio');
  await expect(page.locator('.studio-empty')).toBeVisible();
