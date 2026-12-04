@@ -45,7 +45,14 @@ try{
   await app.evaluate(({ipcMain},results)=>{
     const fs=process.mainModule.require('node:fs'),path=process.mainModule.require('node:path');
     let capturedImport=false;const read=ipcMain._invokeHandlers.get('ffmpeg:readFramesDir'),write=ipcMain._invokeHandlers.get('write-file-binary');
-    ipcMain.removeHandler('ffmpeg:readFramesDir');ipcMain.handle('ffmpeg:readFramesDir',async(event,...args)=>{const value=await read(event,...args);if(value.paths?.length&&!capturedImport){fs.copyFileSync(value.paths[0],path.join(results,'native-import-first.png'));capturedImport=true;}return value;});
+    ipcMain.removeHandler('ffmpeg:readFramesDir');ipcMain.handle('ffmpeg:readFramesDir',async(event,dir)=>{
+      const value=await read(event,dir);
+      if(value.paths?.length){
+        globalThis.bitcrushTestImportDir=dir;
+        if(!capturedImport){fs.copyFileSync(value.paths[0],path.join(results,'native-import-first.png'));capturedImport=true;}
+      }
+      return value;
+    });
     ipcMain.removeHandler('write-file-binary');ipcMain.handle('write-file-binary',async(event,file,data)=>{if(/[\\/]frame_000000\.png$/.test(file)){const bytes=ArrayBuffer.isView(data)?Buffer.from(data.buffer,data.byteOffset,data.byteLength):Buffer.from(data);fs.writeFileSync(path.join(results,'native-rendered-first.png'),bytes);}return write(event,file,data);});
   },path.join(root,'test-results'));
   const importFile=page.locator('input[aria-label="Import image or video file"]');
@@ -93,6 +100,7 @@ try{
   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   check('Native MP4 retains colored pixels, audio and visible Original preview after hidden export',{coloredPixels});
   await page.screenshot({path:path.join(root,'test-results/electron-video-native.png')});
+  const activeFrames=await app.evaluate(()=>globalThis.bitcrushTestImportDir);
   // Exercise fast extraction beyond the previous MediaRecorder 60-second cutoff.
   const longPath=path.join(env.BITCRUSH_USER_DATA,'long-silent.mp4');
   const long=await page.evaluate(async file=>window.electron.ffmpeg.execNative(['-hide_banner','-y','-f','lavfi','-i','color=size=64x48:rate=2','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','66','-c:v','libx264','-c:a','aac',file]),longPath);
@@ -109,6 +117,12 @@ try{
   },longPath);
   if(longResult.frames!==132||longResult.duration<65||!/Duration: 00:01:06/.test(longResult.audioLog))throw new Error('Long video/audio was truncated: '+JSON.stringify(longResult));
   check('66-second native import extracts every frame and complete audio',{frames:longResult.frames,duration:longResult.duration,audioBytes:longResult.audioBytes});
+  if(!activeFrames||!fs.existsSync(activeFrames))throw new Error('Native frame directory missing while the video is open');
+  await page.locator('.studio-canvas-toolbar .studio-more summary').click();
+  await page.getByRole('button',{name:'Clear workspace',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Choose media',exact:true})).toBeVisible();
+  await expect.poll(()=>fs.existsSync(activeFrames)).toBe(false);
+  check('Clearing a native video releases its temporary frames');
   await importFile.setInputFiles({name:'broken.mp4',mimeType:'video/mp4',buffer:Buffer.from('invalid video')});
   // Palette dialogs are optional for invalid media; dismiss if the renderer requests one.
   await palettePrompt.click({timeout:2000}).catch(()=>{});
@@ -123,8 +137,12 @@ try{
   await expect(page.getByRole('button',{name:'Next frame',exact:true})).toBeVisible({timeout:150000});
   await expect(page.getByRole('alert')).toHaveCount(0);
   check('A valid replacement with the same filename imports after failure');
+  const exitFrames=await app.evaluate(()=>globalThis.bitcrushTestImportDir);
+  if(!fs.existsSync(exitFrames))throw new Error('No native frames to verify on window closure');
+  await mediaWindow.evaluate(win=>{setTimeout(()=>win.destroy(),50);});
+  await expect.poll(()=>fs.existsSync(exitFrames)).toBe(false);
+  check('Closing the workspace releases native frames without a renderer cleanup callback');
   if(report.errors.length)throw new Error(report.errors.join('\n'));
   report.passed=true;
 }catch(error){report.passed=false;report.failure=error.stack;console.error(error);await page?.screenshot({path:path.join(root,'test-results/electron-video-failure.png')}).catch(()=>{});process.exitCode=1;}
 finally{fs.mkdirSync('test-results',{recursive:true});const json=JSON.stringify(report,null,2);fs.writeFileSync('test-results/electron-video.json',json);fs.writeFileSync(`test-results/electron-video-${report.packaged?'packaged':'source'}.json`,json);await app.evaluate(({app})=>app.exit(0)).catch(()=>{});await app.close();}
-

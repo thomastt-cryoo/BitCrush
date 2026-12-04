@@ -56,6 +56,49 @@ function register({app, ipcMain}) {
   const directory = () => path.join(app.getPath('userData'),'ffmpeg');
   const binary = () => path.join(directory(), process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
   const executions = new Map();
+  const tempDirectories = new Map();
+  const tempOwners = new WeakSet();
+  const removeFrames = dir => {
+    const entry = tempDirectories.get(dir);
+    if (!entry.removing) {
+      entry.removing = fs.promises.rm(dir, {recursive:true, force:true, maxRetries:3})
+        .then(() => tempDirectories.delete(dir))
+        .catch(error => { entry.removing = null; throw error; });
+    }
+    return entry.removing;
+  };
+  ipcMain.handle('ffmpeg:getTempDir', async event => {
+    const sender = event.sender, owner = sender.id;
+    if (!tempOwners.has(sender)) {
+      tempOwners.add(sender);
+      sender.once('destroyed', () => {
+        for (const [key, child] of executions) {
+          if (key.startsWith(`${owner}:`)) child.kill();
+        }
+        for (const [dir, entry] of tempDirectories) {
+          if (entry.owner === owner) removeFrames(dir).catch(() => {});
+        }
+      });
+    }
+    const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'bitcrush-frames-'));
+    tempDirectories.set(dir, {owner, removing:null});
+    if (sender.isDestroyed()) {
+      await removeFrames(dir);
+      throw new Error('The workspace closed while allocating video storage');
+    }
+    return dir;
+  });
+  ipcMain.handle('ffmpeg:cleanupTempDir', async (event, dir) => {
+    if (tempDirectories.get(dir)?.owner !== event.sender.id) return;
+    await removeFrames(dir);
+  });
+  ipcMain.handle('ffmpeg:readFramesDir', async (event, dir) => {
+    if (tempDirectories.get(dir)?.owner !== event.sender.id) return {success:false, error:'Unknown frame directory', paths:[]};
+    try {
+      const files = await fs.promises.readdir(dir);
+      return {success:true, paths:files.filter(name => /^frame_\d+\.png$/i.test(name)).sort().map(name => path.join(dir, name))};
+    } catch (error) { return {success:false, error:error.message, paths:[]}; }
+  });
   let installing;
   ipcMain.handle('ffmpeg:getStatus', async () => {
     const file = binary(), installedVersion = await version(file);
@@ -124,5 +167,12 @@ function register({app, ipcMain}) {
     child.on('error',error => { logs.push(error.message); end(1); }); child.on('close',end);
   }));
   app.on('before-quit',() => { for (const child of executions.values()) child.kill(); });
+  let finishingCleanup = false;
+  app.on('will-quit', event => {
+    if (finishingCleanup || !tempDirectories.size) return;
+    event.preventDefault();
+    finishingCleanup = true;
+    Promise.allSettled([...tempDirectories.keys()].map(removeFrames)).then(() => app.quit());
+  });
 }
 module.exports = {register, downloadURL, extractBinary};

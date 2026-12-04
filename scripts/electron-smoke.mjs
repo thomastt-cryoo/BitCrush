@@ -136,10 +136,39 @@ try{
  if(!isValidMp4(animationBytes)||isValidMp4(animationBytes.subarray(0,animationBytes.length-20)))throw new Error('MP4 validation failed');
  check('Image animation timeline and MP4 export');
  await page.screenshot({path:path.join(root,'test-results/electron-animation.png')});
+ await page.evaluate(() => {
+   window.importProbe = {loads:0, writes:0, mounts:0, terminated:0, hold:false, extracting:false};
+   window.Worker = class extends Worker {
+     constructor(url, options) {
+       super(url, options);
+       this.codec = String(url).endsWith('/worker-DYSz7Krg.js');
+     }
+     postMessage(message, ...options) {
+       const probe = window.importProbe;
+       if (this.codec) {
+         if (message.type === 'LOAD') probe.loads++;
+         if (message.type === 'WRITE_FILE') probe.writes++;
+         if (message.type === 'MOUNT') probe.mounts++;
+         if (probe.hold && message.type === 'EXEC' && message.data.args.includes('frame_%06d.png')) {
+           probe.extracting = true;
+           return;
+         }
+       }
+       super.postMessage(message, ...options);
+     }
+     terminate() {
+       if (this.codec) window.importProbe.terminated++;
+       super.terminate();
+     }
+   };
+ });
  await page.locator('input[aria-label="Import image or video file"]').setInputFiles(path.join(root,'tests/fixtures/one-second.mp4'));
  await page.getByRole('button',{name:'No',exact:true}).click();
  await expect(page.getByText('Importing Video',{exact:true})).toHaveCount(0,{timeout:45000});
  await page.getByRole('button',{name:'Next frame',exact:true}).click();await page.getByRole('button',{name:'Previous frame',exact:true}).click();
+ const bundledImport=await page.evaluate(() => window.importProbe);
+ expect(bundledImport).toMatchObject({loads:1,mounts:1,writes:0,terminated:1});
+ check('Offline video import uses one codec and mounts the source file',{codecLoads:bundledImport.loads,fullInputWrites:bundledImport.writes});
  await page.getByRole('button',{name:'Play',exact:true}).click();await page.waitForTimeout(200);await page.getByRole('button',{name:'Pause',exact:true}).click();
  await page.getByRole('button',{name:'Export',exact:true}).click();
  await expect.poll(()=>fs.readdirSync(exportDir).filter(f=>f.endsWith('.mp4')).length,{timeout:90000}).toBe(2);
@@ -156,6 +185,23 @@ try{
  const sessionPath=path.join(exportDir,fs.readdirSync(exportDir).find(f=>f.endsWith('.json')));const session=JSON.parse(fs.readFileSync(sessionPath,'utf8'));
  await page.locator('input[aria-label="Import timeline session JSON file"]').setInputFiles(sessionPath);
  await expect(page.locator('.studio-status')).toContainText('Loaded session');check('Timeline session export and import',{sessionType:session.type});
+ // Hold the extraction request so cancel must terminate the worker to finish.
+ await page.evaluate(() => { window.importProbe.hold = true; });
+ const halted=page.locator('input[aria-label="Import image or video file"]');
+ const file=path.join(root,'tests/fixtures/one-second.mp4');
+ await halted.setInputFiles({name:'cancelled.mp4',mimeType:'video/mp4',buffer:fs.readFileSync(file)});
+ await page.getByRole('button',{name:'No',exact:true}).click();
+ await expect.poll(() => page.evaluate(() => window.importProbe.extracting)).toBe(true);
+ const terminatedBefore=await page.evaluate(() => window.importProbe.terminated);
+ await page.getByRole('button',{name:'Cancel import',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Choose media',exact:true})).toBeVisible();
+ await expect.poll(() => page.evaluate(() => window.importProbe.terminated)).toBe(terminatedBefore+1);
+ await page.evaluate(() => { window.importProbe.hold = false; });
+ await halted.setInputFiles(animationFile);
+ await page.getByRole('button',{name:'No',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Next frame',exact:true})).toBeVisible({timeout:45000});
+ await expect(page.getByRole('alert')).toHaveCount(0);
+ check('Canceling offline extraction stops its worker and a silent video can be imported next');
  if(report.errors.length)throw new Error(report.errors.join('\n'));
  report.passed=true;
 }catch(error){report.passed=false;report.failure=error.stack;report.lastScreen=await page?.locator('body').innerText().catch(()=>null);await page?.screenshot({path:path.join(root,'test-results/electron-failure.png')}).catch(()=>{});console.error(error);console.error(JSON.stringify({errors:report.errors,lastScreen:report.lastScreen?.slice(-2500)}));process.exitCode=1;}
